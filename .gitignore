@@ -1,0 +1,9 @@
+mqtt_signal
+*.o
+*.a
+*.so
+*.log
+.vscode/
+build/
+release/
+*.tar.gz
