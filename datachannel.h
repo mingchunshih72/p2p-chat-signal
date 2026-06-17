@@ -1,14 +1,16 @@
+
 #ifndef DATACHANNEL_H
 #define DATACHANNEL_H
 
-
-#include <bits/pthreadtypes.h>
-#include <rtc/rtc.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <rtc/rtc.h>
+
 #include "error_code.h"
 #include "queue.h"
+#include "handler_task.h"
 
 typedef enum {
     DC_FLAG_NONE                = 0,
@@ -37,7 +39,20 @@ typedef struct {
 
     queue_msg_t msg;
 
+    handler_ctx_t *h_ptr;
+
 } peer_ctx_t;
+
+
+int dc_init(handler_ctx_t *h_ptr, peer_ctx_t *ctx);
+int dc_create_peer(peer_ctx_t *ctx);
+int dc_setup_callback(peer_ctx_t *ctx);
+int dc_create_channels(peer_ctx_t *ctx, const char *label);
+int dc_wait_channels(peer_ctx_t *ctx);
+int dc_send_sdp(peer_ctx_t *ctx, const char *type_opt);
+
+int dc_send_adapter(void *user_data, queue_msg_t *msg);
+
 
 
 

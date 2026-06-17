@@ -1,5 +1,6 @@
 
 
+#include <mosquitto.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -7,11 +8,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include "handler_task.h"
-#include "mqtt_signal.h"
 #include "queue.h"
 #include "error_code.h"
-
-static handler_ctx_t handler;
 
 
 int handler_task_init(handler_ctx_t *h) {
@@ -21,18 +19,9 @@ int handler_task_init(handler_ctx_t *h) {
     }
     memset(h, 0, sizeof(*h));
 
-    //mqtt (topic=p2p/datachannel)
-    mqtt_signal_init(h->mqtt, "p2p/datachannel", "handler_dc");
-    mqtt_signal_connect(h->mqtt);
-    if (!h->mqtt->mosq) {
-        return -2;
-    }
-    mqtt_signal_loop_start(h->mqtt);
-
     //queue
     queue_init(&h->tx_queue);
     queue_init(&h->rx_queue);
-
 
     //control
     h->running = 1;
@@ -70,7 +59,8 @@ void *handler_rx_task(void *arg) {
             break;
         }
 
-        if (msg.hr.type == MSG_TYPE_MQTT) {
+        if (msg.hr.type == MSG_TYPE_TASK) {
+
             if (msg.hr.cmd == MSG_CMD_REGISTER){
                 // p2p/datachannel 收到訊息，代表說要申請用p2p通道連線（REGISTER)
                 // 將資訊（src/dst) 傳給tx_task去處理
@@ -97,10 +87,48 @@ void *handler_tx_task(void *arg) {
         if (res < 0) {
             break;
         }
+        // for check
+
+        if (msg.hr.type == MSG_TYPE_TASK) {
+
+            if (h->mq_send_cb && msg.hr.cmd == MSG_CMD_REGISTER) {
+                // 先測試對方是否可收到
+                // 改寫payload
+                char *req = "P2P Connection Request ";
+                uint32_t new_len = snprintf(NULL, 0, "%s From %s", req, msg.hr.mq_ctr.from_topic);
+                if (new_len > msg.hr.payload_len) {
+
+                    free(msg.payload);
+                    msg.payload = malloc(new_len + 1);
+
+                    if (msg.payload) {
+                        msg.payload_capacity = new_len;
+                    }
+                }
+
+                memset(msg.payload, 0, msg.payload_capacity);
+                snprintf((char *)msg.payload, new_len + 1, "%s From %s", req, msg.hr.mq_ctr.from_topic);
+
+                msg.hr.payload_len = new_len;
+                msg.hr.type = MSG_TYPE_MQTT;
+
+                printf("[TX] %s\n", msg.payload);
+
+                h->mq_send_cb(h->mq_user, &msg);
+
+                h->registered = true;
+            }
+        }
 
 
+        // 收到Tunnel
+
+
+        free(msg.payload);
+        msg.payload = NULL;
 
     }
+    return NULL;
 }
 
 int handler_task_start(handler_ctx_t *h) {
@@ -120,58 +148,47 @@ int handler_task_start(handler_ctx_t *h) {
 }
 
 
-int handler_put_rx(queue_msg_t *in) {
+int handler_put_rx(handler_ctx_t *h_ptr, queue_msg_t *in) {
 
-    if (!in) {
+    if (!h_ptr || !in) {
+        return HANDLER_ERR_INVALID;
+    }
+
+    return queue_push(&h_ptr->rx_queue, in);
+}
+
+
+int handler_put_tx(handler_ctx_t *h_ptr, queue_msg_t *in) {
+
+    if (!h_ptr || !in) {
         return -1;
     }
 
-    if (queue_push(&handler.rx_queue, in) < 0) {
-        return -2;
-    }
-
-    return 0;
+    return queue_push(&h_ptr->tx_queue, in);
 }
 
-int handler_put_tx(queue_msg_t *in) {
 
-    if (!in) {
-        return -1;
+int handler_register_mqtt_sender(handler_ctx_t *h, handler_send_cb cb, void *user_data) {
+
+    if (!h || !cb) {
+        return HANDLER_ERR_INVALID;
     }
 
-    if (queue_push(&handler.tx_queue, in) < 0) {
-        return -2;
-    }
-    return 0;
+    h->mq_send_cb = cb;
+    h->mq_user = user_data;
+
+    return HANDLER_SUCCESS;
 }
 
-int handler_get_rx(queue_msg_t *out) {
 
-    if (!out) {
-        return -1;
+int handler_register_datachannel_sender(handler_ctx_t *h, handler_send_cb cb, void *user_data) {
+
+    if (!h || !cb) {
+        return HANDLER_ERR_INVALID;
     }
 
-    if (queue_pop(&handler.rx_queue, out) < 0) {
-        return -2;
-    }
-    printf("[RX] type=%d, cmd=%d\n", out->hr.type, out->hr.cmd);
-    printf("[RX] payload=%.*s\n", out->hr.payload_len, out->payload);
+    h->dc_send_cb = cb;
+    h->dc_user = user_data;
 
-    return 0;
+    return HANDLER_SUCCESS;
 }
-
-int handler_get_tx(queue_msg_t *out) {
-
-    if (!out) {
-        return -1;
-    }
-
-    if (queue_pop(&handler.tx_queue, out) < 0) {
-        return -2;
-    }
-    printf("[TX] type=%d, cmd=%d\n", out->hr.type, out->hr.cmd);
-    printf("[TX] payload=%.*s\n", out->hr.payload_len, out->payload);
-
-    return 0;
-}
-

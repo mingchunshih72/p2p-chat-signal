@@ -1,7 +1,7 @@
 #ifndef QUEUE_H
 #define QUEUE_H
 
-
+#include <mosquitto.h>
 #include <pthread.h>
 #include <bits/pthreadtypes.h>
 #include <rtc/rtc.h>
@@ -15,6 +15,7 @@
 typedef enum {
     MSG_TYPE_MQTT,
     MSG_TYPE_TUNNEL,
+    MSG_TYPE_TASK,
 
     MSG_TYPE_NONE
 } queue_type_t;
@@ -27,25 +28,35 @@ typedef enum {
     MSG_CMD_ICE_CANDIDATE
 } queue_cmd_t;
 
+
+// recording info about tunnel
+typedef struct {
+    int from_dcid;
+    int to_dcid;
+} datachannel_control_t;
+
+// recording info about mqtt
+typedef struct {
+    char from_topic[128];
+    char to_topic[128];
+} mqtt_control_t;
+
+
 typedef struct {
     queue_cmd_t cmd;
     queue_type_t type;
     uint32_t start;
     uint32_t payload_len;
 
-    // recording info about mqtt
-    char from_topic[128];
-    char to_topic[128];
-
-    // recording info about tunnel
-    int from_dcid;
-    int to_dcid;
+    datachannel_control_t dc_ctr;
+    mqtt_control_t mq_ctr;
 } queue_header_t;
 
 
 // by one msg
 typedef struct {
     queue_header_t hr;
+    uint32_t payload_capacity;
     uint8_t *payload;
 } queue_msg_t;
 

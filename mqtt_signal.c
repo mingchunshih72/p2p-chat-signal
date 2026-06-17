@@ -2,6 +2,7 @@
 #include "error_code.h"
 #include "queue.h"
 #include <mosquitto.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,29 +10,20 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
+
+
+
 #include "handler_task.h"
 
+// publish 組包 [header][data] 等於完整一包payload
+// on_mqtt_message 拆包
 
-// 1. register device id
-// 2. transfer SDP (offer/anwser)
-// 3. transfer candidat
-
-// Caller  --> MQTT(signal server) <-- Callee
-// Only responsible for forwarding message
-
-// 每個client只訂閱自己的inbox，要傳給誰就publish到誰的inbox
-// Topic :
-//      p2p/{device_id}/in
-
-
-#define MQTT_MAX_PAYLOAD_SIZE (16*1024)
-#define MQTT_MAX_TOPIC_SIZE 128
 
 // -------------------------- callback --------------------------------
 void on_mqtt_connect(struct mosquitto *mosq, void *user_ptr, int rc) {
 
     mqtt_t *ctx = (mqtt_t *)user_ptr;
-    if (!ctx || !mosq) {
+    if (!ctx) {
         return;
     }
 
@@ -39,14 +31,9 @@ void on_mqtt_connect(struct mosquitto *mosq, void *user_ptr, int rc) {
         printf("[MQTT] connect failed rc: %d\n", rc);
         return;
     }
+    ctx->flags |= MQTT_FLAG_CONNECTED;
 
-    int res = mosquitto_subscribe(ctx->mosq, NULL, ctx->subscribe_topic, 0);
-    if (res != MOSQ_ERR_SUCCESS) {
-        printf("[MQTT] subscribe failed : %s\n", mosquitto_strerror(res));
-    } else if (res == MOSQ_ERR_SUCCESS) {
-        printf("[MQTT] subscribe success\n");
-        ctx->flags |= MQTT_FLAG_ONLINE;
-    }
+    mqtt_signal_subscribe_topic(ctx, ctx->subscribe_topic);
 
     struct sockaddr_in local_addr;
     socklen_t len = sizeof(local_addr);
@@ -67,7 +54,8 @@ void on_mqtt_subscribe(struct mosquitto *mosq, void *user_ptr, int mid, int qos_
     if (!ctx) {
         return;
     }
-    ctx->flags |= MQTT_FLAG_CONNECTED;
+    ctx->subscribe_count ++;
+    printf("]MQTT subscribe ack mid=%d\n", mid);
 }
 
 
@@ -87,30 +75,37 @@ void on_mqtt_message(struct mosquitto *mosq, void *user_ptr, const struct mosqui
     queue_header_t *h = &tmp_msg.hr;
     memcpy(h, msg->payload, sizeof(*h));
 
-    char *payload = (char * )msg->payload + sizeof(*h);
-    tmp_msg.payload = malloc(h->payload_len + 1);
-    if (!tmp_msg.payload) {
+    //printf("[MQTT] recv from=%s\n", h->mq_ctr.from_topic);
+    //printf("[MQTT] recv to=%s\n", h->mq_ctr.to_topic);
+    //printf("[MQTT] recv type=%d. cmd=%d\n", h->type, h->cmd);
+
+    tmp_msg.payload_capacity = h->payload_len;
+    char *payload = (char *)msg->payload + sizeof(*h);
+
+    if (h->type == MSG_TYPE_TASK) {
+
+        h->cmd = MSG_CMD_REGISTER;
+        tmp_msg.payload = malloc(tmp_msg.payload_capacity + 1);
+        if (!tmp_msg.payload) {
+            return;
+        }
+        memcpy(tmp_msg.payload, payload, h->payload_len);
+        tmp_msg.payload[h->payload_len] = '\0';
+
+        // 這邊要將資料push出去
+        printf("[MQTT] Send Payload=%s\n", tmp_msg.payload);
+
+        handler_put_rx(ctx->h_ptr, &tmp_msg);
         return;
     }
-    memcpy(tmp_msg.payload, payload, h->payload_len);
-    tmp_msg.payload[h->payload_len] = '\0';
-
-    // 這邊要將資料push出去
-    printf("[MQTT] recv from=%s\n", h->from_topic);
-    printf("[MQTT] recv to=%s\n", h->to_topic);
-    printf("[MQTT] recv type=%d. cmd=%d\n", h->type, h->cmd);
-    printf("[MQTT] recv payload: %s\n", tmp_msg.payload);
-
-    if (h->cmd == MSG_CMD_REGISTER) {
-        handler_put_rx(&tmp_msg);
-    }
+    printf("[MQTT] Recv Payload=%.*s\n", h->payload_len, payload);
 
 }
 
 // -------------------------- wrapper ---------------------------------
-int mqtt_signal_init(mqtt_t *ctx, const char *subscribe_topic, const char *mos_id) {
+int mqtt_signal_init(handler_ctx_t *h_ptr, mqtt_t *ctx, const char *sub_topic, const char *mos_id) {
 
-    if (!ctx || !subscribe_topic || !mos_id) {
+    if (!h_ptr || !ctx || !sub_topic || !mos_id) {
         return MQTT_ERR_INVALID;
     }
 
@@ -119,9 +114,13 @@ int mqtt_signal_init(mqtt_t *ctx, const char *subscribe_topic, const char *mos_i
     snprintf(ctx->cfg.broker_host, sizeof(ctx->cfg.broker_host), "%s", "broker.emqx.io");
     ctx->cfg.broker_port = 1883;
     ctx->cfg.keepalive = 60;
+    ctx->h_ptr = h_ptr;
+
 
     snprintf(ctx->mos_id, sizeof(ctx->mos_id), "%s", mos_id);
-    snprintf(ctx->subscribe_topic, sizeof(ctx->subscribe_topic), "%s", subscribe_topic);
+    //printf("[MQTT] id=%s\n", ctx->mos_id);
+    snprintf(ctx->subscribe_topic, sizeof(ctx->subscribe_topic), "%s", sub_topic);
+    //printf("[MQTT] sub=%s\n", ctx->subscribe_topic);
 
     mosquitto_lib_init();
 
@@ -170,23 +169,16 @@ int mqtt_signal_publish_msg(mqtt_t *ctx, int role, const char *topic, const void
 
     char tmp[2048] = {0};
     queue_header_t hr;
-    hr.type = MSG_TYPE_MQTT;
-
-    if (!role) {
-        hr.cmd = MSG_CMD_NONE;
-    } else {
-        hr.cmd = MSG_CMD_REGISTER;
-    }
-
+    hr.type = role;
     hr.payload_len = payloadlen;
-    snprintf(hr.from_topic, sizeof(hr.from_topic), "%s", ctx->subscribe_topic);
-    snprintf(hr.to_topic, sizeof(hr.to_topic), "%s", topic);
+    snprintf(hr.mq_ctr.from_topic, sizeof(hr.mq_ctr.from_topic), "%s", ctx->subscribe_topic);
+    snprintf(hr.mq_ctr.to_topic, sizeof(hr.mq_ctr.to_topic), "%s", topic);
 
     memcpy(tmp, &hr, sizeof(hr));
     memcpy(tmp + sizeof(hr), payload, payloadlen);
 
     // for check
-    printf("[MQTT] Pub total_len=%zu, header_len=%zu, payload_len=%d\n", sizeof(hr) + payloadlen, sizeof(hr), payloadlen);
+    printf("[MQTT] Pub total_len=%u, type=%d\n", hr.payload_len, hr.type);
 
     int rc = mosquitto_publish(ctx->mosq, NULL, topic, sizeof(hr) + payloadlen, tmp, 0, false);
     if (rc != MOSQ_ERR_SUCCESS) {
@@ -207,52 +199,55 @@ void mqtt_signal_loop_start(mqtt_t *ctx) {
 }
 
 
-int main(int argc, char *argv[]) {
+int mqtt_send_adapter(void *user_data, queue_msg_t *msg) {
 
-    mqtt_t mqtt;
-
-    char id[64] = {0};
-    char sub[MQTT_MAX_TOPIC_SIZE] = {0};
-    char pub[MQTT_MAX_TOPIC_SIZE] = {0};
-    snprintf(id, sizeof(id), "%s", argv[1]);
-
-    if (strcmp(id, "A") == 0) {
-        snprintf(sub, sizeof(sub), "mqtt/%s/in", argv[1]);
-        snprintf(pub, sizeof(pub), "mqtt/%s/in", "B");
-    } else if (strcmp(id, "B") == 0) {
-        snprintf(sub, sizeof(sub), "mqtt/%s/in", argv[1]);
-        snprintf(pub, sizeof(pub), "mqtt/%s/in", "A");
-    } else {
-        printf("Parameter Error!!\n");
+    mqtt_t *mq_ctx = (mqtt_t *)user_data;
+    if (!mq_ctx || !msg || !msg->payload) {
         return MQTT_ERR_INVALID;
     }
 
-    mqtt_signal_init(&mqtt, sub, id);
+    uint32_t total_len = sizeof(msg->hr) + msg->hr.payload_len;
+    uint8_t *packet = malloc(total_len);
+    if (!packet) {
+        return MQTT_ERR_INVALID;
+    }
 
-    // for check
-    printf("[MQTT] id  = %s\n", mqtt.mos_id);
-    printf("[MQTT] sub = %s\n", mqtt.subscribe_topic);
+    memcpy(packet, &msg->hr, sizeof(msg->hr));
+    char *pack_ptr = (char *)packet + sizeof(msg->hr);
+    memcpy(pack_ptr, msg->payload, msg->hr.payload_len);
+
+    char *to = msg->hr.mq_ctr.to_topic;
+
+    int pu_rc = mosquitto_publish(mq_ctx->mosq, NULL, to, total_len, packet, 0, false);
+    if (pu_rc != 0) {
+        printf("%s() Failed....\n", __func__);
+        return MQTT_ERR_PUBLISH_FAILED;
+    }
+    free(packet);
+
+    return MQTT_SUCCESS;
+}
 
 
-    mqtt_signal_connect(&mqtt);
+int mqtt_signal_subscribe_topic(mqtt_t *ctx, const char *topic) {
 
-    mqtt_signal_loop_start(&mqtt);
+    if (!ctx || !topic || !ctx->mosq) {
+        return MQTT_ERR_INVALID;
+    }
 
-    while (1) {
-
-        char buff[1024] = {0};
-
-        printf("> ");
-        if (fgets(buff, sizeof(buff), stdin) == NULL) {
-            break;
-        }
-
-        if (strcmp("p2p", buff) == 0) {
-            mqtt_signal_publish_msg(&mqtt, 1, "p2p/datachannel", buff, strlen(buff));
-        }
-
-        mqtt_signal_publish_msg(&mqtt, 0, pub, buff, strlen(buff));
+    int mid = 0;
+    int res = mosquitto_subscribe(ctx->mosq, &mid, topic, 0);
+    if (res != MOSQ_ERR_SUCCESS) {
+        printf("[MQTT] subscribe failed : %s\n", mosquitto_strerror(res));
+        return MQTT_ERR_SUBSCRIBE_FAILED;
+    } else if (res == MOSQ_ERR_SUCCESS) {
+        printf("[MQTT] subscribe success, topic=%s, mid=%d\n", topic, mid);
     }
 
     return MQTT_SUCCESS;
 }
+
+/**************** 斷線重連/斷線處理機制  （這部份尚未實做）**************/
+
+
+
