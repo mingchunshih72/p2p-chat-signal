@@ -84,7 +84,7 @@ void on_mqtt_message(struct mosquitto *mosq, void *user_ptr, const struct mosqui
 
     if (h->type == MSG_TYPE_TASK) {
 
-        h->cmd = MSG_CMD_REGISTER;
+        h->cmd = MSG_CMD_REQUEST;
         tmp_msg.payload = malloc(tmp_msg.payload_capacity + 1);
         if (!tmp_msg.payload) {
             return;

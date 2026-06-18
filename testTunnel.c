@@ -14,11 +14,12 @@ int main(int argc, char *argv[]) {
     handler_ctx_t handler;
     mqtt_t mqtt;
     peer_ctx_t peer;
-    pp_role_t role;
+    dc_role_t role;
 
     char id[64] = {0};
     char sub[MQTT_MAX_TOPIC_SIZE] = {0};
     char pub[MQTT_MAX_TOPIC_SIZE] = {0};
+    int role;
     snprintf(id, sizeof(id), "%s", argv[1]);
 
     if (strcmp(id, "A") == 0) {
@@ -52,9 +53,11 @@ int main(int argc, char *argv[]) {
     dc_setup_callback(&peer);
 
     if (role == ROLE_CALLER) {
+        peer.role = role;
         dc_create_channels(&peer, "Caller");
         dc_send_sdp(&peer, "offer");
     } else if (role == ROLE_CALLEE) {
+        peer.role = role;
         dc_wait_channels(&peer);
     }
 

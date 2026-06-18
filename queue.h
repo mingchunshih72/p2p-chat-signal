@@ -22,6 +22,7 @@ typedef enum {
 
 typedef enum {
     MSG_CMD_NONE,
+    MSG_CMD_REQUEST,
     MSG_CMD_REGISTER,
     MSG_CMD_SDP_OFFER,
     MSG_CMD_SDP_ANWSER,
@@ -42,12 +43,20 @@ typedef struct {
 } mqtt_control_t;
 
 
+// 目前先暫時做單一條連線，之後在用peer table維護
+typedef struct {
+    char my_id[64];
+    char peer_id[64];
+} temp_id;
+
+
 typedef struct {
     queue_cmd_t cmd;
     queue_type_t type;
     uint32_t start;
     uint32_t payload_len;
 
+    temp_id tmp_id;
     datachannel_control_t dc_ctr;
     mqtt_control_t mq_ctr;
 } queue_header_t;

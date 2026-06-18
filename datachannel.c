@@ -1,6 +1,8 @@
 #include "datachannel.h"
 #include "error_code.h"
 #include "handler_task.h"
+#include "queue.h"
+#include <string.h>
 
 // peerConnection
 //        |
@@ -53,13 +55,28 @@ void rtc_logger_cb(rtcLogLevel level, const char *msg) {
 //rtcDescriptionCallbackFunc cb
 void on_local_description(int pc, const char *sdp, const char *type, void *user_ptr) {
 
-    printf("local description type=%s\n", type);
-    printf("%s\n", sdp);
+    printf("[DC] Local Description\n");
+    printf("[DC] type=%s, sdp=%s\n", type, sdp);
 
     peer_ctx_t *ctx = (peer_ctx_t *)user_ptr;
     if (!ctx || !ctx->running) {
         return;
     }
+
+
+    queue_msg_t msg = {0};
+
+    // 丟給task處理
+    if (strcmp(type, "offer") == 0) {
+        msg.hr.type = MSG_TYPE_MQTT;
+        msg.hr.cmd = MSG_CMD_SDP_OFFER;
+
+
+    }
+    msg.hr.type = MSG_TYPE_MQTT;
+
+
+
     ctx->flags |= DC_FLAG_SEND_SDP;
     // 這裡要自己透過 WebSocket 送給 Signal Server(轉送sdp與ice candidate)
     // callback盡可能設置flag讓monitor task 去做傳送...
@@ -73,8 +90,8 @@ void on_local_description(int pc, const char *sdp, const char *type, void *user_
 // rtcCandidateCallbackFunc cb
 void on_local_candidate(int pc, const char *cand, const char *mid, void *user_ptr) {
 
-    printf("local candidate mid=%s\n", mid);
-    printf("%s\n", cand);
+    printf("[DC] Local Candidate mid=%s\n");
+    printf("[DC] mid=%s, cand=%s\n", mid, cand);
 
 }
 
@@ -91,25 +108,25 @@ void on_state_change(int pc, rtcState state, void *user_ptr) {
 
    switch (ctx->peer_state) {
         case RTC_CONNECTED:
-            printf("[DC][%d] state: CONNECTED\n", ctx->peer_id);
+            printf("[DC] (id=%d) peer state: CONNECTED\n", ctx->peer_id);
            ctx->flags |= DC_FLAG_SIGNAL_CONNECTED;
            break;
         case RTC_DISCONNECTED:
-           printf("[DC][%d] state: DISCONNECTED\n", ctx->peer_id);
+           printf("[DC] (id=%d) peer state: DISCONNECTED\n", ctx->peer_id);
            ctx->flags |= DC_FLAG_NEED_CLEANUP;
            break;
         case RTC_FAILED:
-           printf("[DC][%d] state: FAILED\n", ctx->peer_id);
+           printf("[DC] (id=%d) peer state: FAILED\n", ctx->peer_id);
            ctx->flags |= DC_FLAG_NEED_RECONNECT;
            // 通知主程式重連
            break;
         case RTC_CLOSED:
-           printf("[DC][%d] state: CLOSED\n", ctx->peer_id);
+           printf("[DC] (id=%d) peer state: CLOSED\n", ctx->peer_id);
            ctx->flags |= DC_FLAG_NEED_CLEANUP;
            // 通知主程式清資源
            break;
         default:
-           printf("[DC][%d] state: UNKNOWN\n", ctx->peer_id);
+           printf("[DC] (id=%d) peer state: UNKNOWN\n", ctx->peer_id);
            break;
    }
 }
@@ -127,14 +144,14 @@ void on_gathering_state_change(int pc, rtcGatheringState state, void *user_ptr) 
 
     switch (ctx->ga_state) {
         case RTC_GATHERING_INPROGRESS:
-            printf("[DC][%d] gathering: INPROGRESS\n", ctx->peer_id);
+            printf("[DC] (id=%d) gathering: INPROGRESS\n", ctx->peer_id);
             break;
         case RTC_GATHERING_COMPLETE:
-            printf("[DC][%d] gathering: COMPLETE\n", ctx->peer_id);
+            printf("[DC] (id=%d) gathering: COMPLETE\n", ctx->peer_id);
             ctx->flags |= DC_FLAG_GATHERING_DONE;
             break;
         default:
-            printf("[DC][%d] gathering UNKNOWN\n", ctx->peer_id);
+            printf("[DC] (id=%d) gathering UNKNOWN\n", ctx->peer_id);
             break;
     }
 }
@@ -148,7 +165,7 @@ void on_dc_open(int id, void *user_ptr) {
         return;
     }
     ctx->flags |= DC_FLAG_DC_OPEN;
-    printf("===== DataChannel ready =====\n");
+    printf("===== DataChannel Ready =====\n");
 }
 
 
@@ -181,7 +198,7 @@ void on_dc_buffer_low(int id, void *user_ptr) {
         return;
     }
     ctx->flags |= DC_FLAG_TX_AVAILABLE;
-    printf("buffer has enough space to transmit packets....\n");
+    printf("[DC] Buffer has enough space to transmit packets....\n");
 }
 
 

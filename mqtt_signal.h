@@ -44,12 +44,14 @@ typedef struct {
     char mos_id[64];
     struct mosquitto *mosq;
 
-    char subscribe_topic[128];
+    char subscribe_topic[MQTT_MAX_TOPIC_SIZE];
     int subscribe_count;
 
     uint8_t flags;
 
     handler_ctx_t *h_ptr;
+
+    bool return_req;
 
 } mqtt_t;
 

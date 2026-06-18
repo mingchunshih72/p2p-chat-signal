@@ -18,6 +18,7 @@ int handler_task_init(handler_ctx_t *h) {
         return HANDLER_ERR_INVALID;
     }
     memset(h, 0, sizeof(*h));
+    memset(h->peers, 0, sizeof(handler_peer_info));
 
     //queue
     queue_init(&h->tx_queue);
@@ -25,6 +26,9 @@ int handler_task_init(handler_ctx_t *h) {
 
     //control
     h->running = 1;
+
+    //mutex
+    pthread_mutex_init(&h->peer_mutex, NULL);
 
     return HANDLER_SUCCESS;
 }
@@ -61,9 +65,8 @@ void *handler_rx_task(void *arg) {
 
         if (msg.hr.type == MSG_TYPE_TASK) {
 
-            if (msg.hr.cmd == MSG_CMD_REGISTER){
-                // p2p/datachannel 收到訊息，代表說要申請用p2p通道連線（REGISTER)
-                // 將資訊（src/dst) 傳給tx_task去處理
+            if (msg.hr.cmd == MSG_CMD_REQUEST){
+                // mqtt 測試發送訊息
                 queue_push(&h->tx_queue, &msg);
             }
         }
@@ -116,7 +119,6 @@ void *handler_tx_task(void *arg) {
 
                 h->mq_send_cb(h->mq_user, &msg);
 
-                h->registered = true;
             }
         }
 

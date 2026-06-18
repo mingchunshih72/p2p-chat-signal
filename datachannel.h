@@ -26,6 +26,12 @@ typedef enum {
 } dc_flag_t ;
 
 
+typedef enum {
+    ROLE_CALLER = 1,
+    ROLE_CALLEE = 2
+} dc_role_t;
+
+
 typedef struct {
     rtcConfiguration config;
 
@@ -40,6 +46,7 @@ typedef struct {
     queue_msg_t msg;
 
     handler_ctx_t *h_ptr;
+    dc_role_t role;
 
 } peer_ctx_t;
 

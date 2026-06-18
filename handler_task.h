@@ -4,8 +4,17 @@
 #include "queue.h"
 #include <pthread.h>
 
+#define MAX_PEERS 8
 
 typedef int (*handler_send_cb)(void *user_data, queue_msg_t *msg);
+
+typedef struct {
+    int used;
+    char peer_id[64];
+    char topic[128];
+    time_t last;
+} handler_peer_info;
+
 
 typedef struct {
 
@@ -21,7 +30,8 @@ typedef struct {
     handler_send_cb dc_send_cb;
     void *dc_user;
 
-    bool registered;
+    handler_peer_info peers[MAX_PEERS];
+    pthread_mutex_t peer_mutex;
 
 } handler_ctx_t;
 
