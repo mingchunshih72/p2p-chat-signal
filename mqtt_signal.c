@@ -59,6 +59,34 @@ void on_mqtt_subscribe(struct mosquitto *mosq, void *user_ptr, int mid, int qos_
 }
 
 
+static int mqtt_handler_control(handler_ctx_t *h_ctx, queue_msg_t *msg) {
+
+    if (!h_ctx || !msg) {
+        return MQTT_ERR_INVALID;
+    }
+
+    queue_type_t *type = &msg->hr.type;
+    queue_cmd_t *cmd = &msg->hr.cmd;
+    if (*type == MSG_TYPE_NONE) {
+        printf("[MQTT] Recv Payload=%.*s\n", msg->hr.payload_len, msg->payload);
+        return 0;
+    } else if (*type == MSG_TYPE_TASK) {
+
+        if (*cmd == MSG_CMD_REQUEST) {
+            printf("Register, From %s\n", msg->hr.mq_ctr.from_topic);
+        } else if (*cmd == MSG_CMD_ACCEPT) {
+            printf("Accept, From %s\n", msg->hr.mq_ctr.from_topic);
+        } else if (*cmd == MSG_CMD_SDP_OFFER) {
+            printf("Offer, From %s\n", msg->hr.mq_ctr.from_topic);
+        } else if (*cmd == MSG_CMD_SDP_ANSWER) {
+            printf("Answer, From %s\n", msg->hr.mq_ctr.from_topic);
+        }
+        handler_put_rx(h_ctx, msg);
+    }
+    return 0;
+}
+
+
 void on_mqtt_message(struct mosquitto *mosq, void *user_ptr, const struct mosquitto_message *msg) {
 
     mqtt_t *ctx = (mqtt_t *)user_ptr;
@@ -71,9 +99,11 @@ void on_mqtt_message(struct mosquitto *mosq, void *user_ptr, const struct mosqui
         return;
     }
 
+    // 拆包
     queue_msg_t tmp_msg = {0};
     queue_header_t *h = &tmp_msg.hr;
     memcpy(h, msg->payload, sizeof(*h));
+    h->src = MSG_SRC_REMOTE;   // 從 MQTT 進來的一律標成 REMOTE，handler 才知道要「套用」而非「往外送」
 
     //printf("[MQTT] recv from=%s\n", h->mq_ctr.from_topic);
     //printf("[MQTT] recv to=%s\n", h->mq_ctr.to_topic);
@@ -82,23 +112,16 @@ void on_mqtt_message(struct mosquitto *mosq, void *user_ptr, const struct mosqui
     tmp_msg.payload_capacity = h->payload_len;
     char *payload = (char *)msg->payload + sizeof(*h);
 
-    if (h->type == MSG_TYPE_TASK) {
-
-        h->cmd = MSG_CMD_REQUEST;
-        tmp_msg.payload = malloc(tmp_msg.payload_capacity + 1);
-        if (!tmp_msg.payload) {
-            return;
-        }
-        memcpy(tmp_msg.payload, payload, h->payload_len);
-        tmp_msg.payload[h->payload_len] = '\0';
-
-        // 這邊要將資料push出去
-        printf("[MQTT] Send Payload=%s\n", tmp_msg.payload);
-
-        handler_put_rx(ctx->h_ptr, &tmp_msg);
+    tmp_msg.payload = malloc(tmp_msg.payload_capacity + 1);
+    if (!tmp_msg.payload) {
         return;
     }
-    printf("[MQTT] Recv Payload=%.*s\n", h->payload_len, payload);
+
+    memcpy(tmp_msg.payload, payload, h->payload_len);
+    tmp_msg.payload[h->payload_len] = '\0';
+
+    mqtt_handler_control(ctx->h_ptr, &tmp_msg);
+
 
 }
 
@@ -155,7 +178,7 @@ int mqtt_signal_connect(mqtt_t *ctx) {
 }
 
 
-int mqtt_signal_publish_msg(mqtt_t *ctx, int role, const char *topic, const void* payload, int payloadlen) {
+int mqtt_signal_publish_msg(mqtt_t *ctx, const char *topic, const void* payload, int payloadlen, queue_type_t type, queue_cmd_t cmd) {
 
     if (!ctx || !topic || !ctx->mosq || !payload || payloadlen <= 0) {
         return MQTT_ERR_INVALID;
@@ -169,8 +192,10 @@ int mqtt_signal_publish_msg(mqtt_t *ctx, int role, const char *topic, const void
 
     char tmp[2048] = {0};
     queue_header_t hr;
-    hr.type = role;
+    memset(&hr, 0, sizeof(hr));   // 清掉未用欄位 (src/dc_ctr...)，避免送出 garbage
     hr.payload_len = payloadlen;
+    hr.type = type;
+    hr.cmd = cmd;
     snprintf(hr.mq_ctr.from_topic, sizeof(hr.mq_ctr.from_topic), "%s", ctx->subscribe_topic);
     snprintf(hr.mq_ctr.to_topic, sizeof(hr.mq_ctr.to_topic), "%s", topic);
 
@@ -202,19 +227,23 @@ void mqtt_signal_loop_start(mqtt_t *ctx) {
 int mqtt_send_adapter(void *user_data, queue_msg_t *msg) {
 
     mqtt_t *mq_ctx = (mqtt_t *)user_data;
-    if (!mq_ctx || !msg || !msg->payload) {
+    if (!mq_ctx || !msg) {
         return MQTT_ERR_INVALID;
     }
 
-    uint32_t total_len = sizeof(msg->hr) + msg->hr.payload_len;
+    // 控制訊息 (REQUEST/ACCEPT) 可能沒有 payload，只送 header；有 payload 才一起帶 (SDP/ICE)
+    uint32_t pl = (msg->payload) ? msg->hr.payload_len : 0;
+    uint32_t total_len = sizeof(msg->hr) + pl;
     uint8_t *packet = malloc(total_len);
     if (!packet) {
         return MQTT_ERR_INVALID;
     }
 
     memcpy(packet, &msg->hr, sizeof(msg->hr));
-    char *pack_ptr = (char *)packet + sizeof(msg->hr);
-    memcpy(pack_ptr, msg->payload, msg->hr.payload_len);
+    if (pl > 0) {
+        char *pack_ptr = (char *)packet + sizeof(msg->hr);
+        memcpy(pack_ptr, msg->payload, pl);
+    }
 
     char *to = msg->hr.mq_ctr.to_topic;
 

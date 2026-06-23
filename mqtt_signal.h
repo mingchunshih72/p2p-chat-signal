@@ -69,7 +69,7 @@ int mqtt_signal_connect(mqtt_t *ctx);
 
 
 // 發送資料
-int mqtt_signal_publish_msg(mqtt_t *ctx, int role, const char *topic, const void* payload, int payloadlen);
+int mqtt_signal_publish_msg(mqtt_t *ctx, const char *topic, const void* payload, int payloadlen, queue_type_t type, queue_cmd_t cmd);
 
 
 // 啟動loop

@@ -26,11 +26,7 @@ typedef enum {
 } dc_flag_t ;
 
 
-typedef enum {
-    ROLE_CALLER = 1,
-    ROLE_CALLEE = 2
-} dc_role_t;
-
+// dc_role_t / ROLE_CALLER / ROLE_CALLEE 已移到 queue.h (共用，避免 include 循環)
 
 typedef struct {
     rtcConfiguration config;
@@ -59,6 +55,10 @@ int dc_wait_channels(peer_ctx_t *ctx);
 int dc_send_sdp(peer_ctx_t *ctx, const char *type_opt);
 
 int dc_send_adapter(void *user_data, queue_msg_t *msg);
+int dc_control_adapter(void *user_data, dc_ctrl_op_t op, queue_msg_t *msg);
+
+// DataChannel open 後，把 app 文字直接走 tunnel 送出 (取代原本走 mqtt)
+int dc_send_text(peer_ctx_t *ctx, const char *text);
 
 
 
